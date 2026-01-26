@@ -1,0 +1,18 @@
+{
+  "timestamp": "2026-01-26T12:42:33.924759",
+  "data_folder": "/app/data",
+  "output_folder": "/app/output",
+  "total_files": 1,
+  "successful": 1,
+  "failed": 0,
+  "files": [
+    {
+      "filename": "2203.01017v2.pdf",
+      "status": "success",
+      "error": null,
+      "processing_time": 1096.5810425281525,
+      "images_extracted": 0,
+      "output_path": "/app/output/2203.01017v2.xml"
+    }
+  ]
+}
