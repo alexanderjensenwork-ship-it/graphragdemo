@@ -17,12 +17,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application code
 COPY src/ ./src/
 
-# Create data and output directories
-RUN mkdir -p /data /output
+# Create data and output directories with proper permissions
+RUN mkdir -p /app/data /app/output
 
 # Create non-root user
 RUN useradd -m -u 1000 appuser && \
-    chown -R appuser:appuser /app /data /output
+    chown -R appuser:appuser /app
 
 USER appuser
 

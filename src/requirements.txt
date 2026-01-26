@@ -1,4 +1,9 @@
 docling[llm]>=1.20.0
+docling-graph>=1.2.0
 python-dotenv>=1.0.0
 requests>=2.31.0
 huggingface_hub[hf_xet]
+networkx>=3.0
+pydantic>=2.0.0
+fastapi>=0.104.0
+uvicorn[standard]>=0.24.0

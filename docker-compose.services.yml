@@ -1,0 +1,98 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ollama-server
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    restart: unless-stopped
+    networks:
+      - docling_network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 120s
+
+  docling:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docling-converter
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      PYTHONUNBUFFERED: 1
+      LOG_LEVEL: INFO
+    volumes:
+      - ./data:/app/data:ro
+      - ./output:/app/output:rw
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - docling_network
+    entrypoint: python -m src.docling
+
+  docling-graph:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docling-graph-ingest
+    environment:
+      PYTHONUNBUFFERED: 1
+      LOG_LEVEL: INFO
+      INPUT_FOLDER: /app/data
+      OUTPUT_FOLDER: /app/output
+      GRAPH_OUTPUT_FORMAT: json,html,cypher
+    volumes:
+      - ./data:/app/data:ro
+      - ./output:/app/output:rw
+    depends_on:
+      - docling
+    restart: "no"
+    networks:
+      - docling_network
+    entrypoint: python -m src.docling_graph_ingest
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docling-api-server
+    environment:
+      PYTHONUNBUFFERED: 1
+      LOG_LEVEL: INFO
+      DOCLING_DATA_FOLDER: /app/data
+      DOCLING_OUTPUT_FOLDER: /app/output
+      API_HOST: 0.0.0.0
+      API_PORT: 5000
+    volumes:
+      - ./data:/app/data:rw
+      - ./output:/app/output:rw
+    ports:
+      - "5000:5000"
+    depends_on:
+      - ollama
+    restart: unless-stopped
+    networks:
+      - docling_network
+    entrypoint: python -m src.api_server
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  ollama_data:
+    driver: local
+
+networks:
+  docling_network:
+    driver: bridge
