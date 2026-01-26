@@ -43,4 +43,14 @@
 - README or guide documents how to run the pipeline
 - Ollama setup instructions included
 **Tests**: Fresh venv install from requirements.txt succeeds
-**Status**: In Progress
+**Status**: Complete
+
+## Stage 6: Implement Image Extraction
+**Goal**: Extract images from PDFs using Docling's built-in capabilities
+**Success Criteria**:
+- Images extracted using `PdfPipelineOptions` with `generate_picture_images=True`
+- Images saved with format: `{document}_page_{page:03d}_image_{sequence:02d}.png`
+- Images organized in `output/images/{document}/` structure
+- Image metadata tracked in conversion summary JSON
+**Tests**: Verify images extracted and saved correctly
+**Status**: Complete

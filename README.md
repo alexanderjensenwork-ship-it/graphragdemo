@@ -111,9 +111,10 @@ Summary saved to: D:\graphragdemo\output\conversion_summary.json
 
 ## Output
 
-### Markdown Files
-- Location: `output/*.md`
-- Content: Converted document text with structure preserved
+### Doctags Files
+- Location: `output/*.xml`
+- Content: Structured document tags with document element hierarchy preserved
+- Format: Docling's native XML-based document format
 
 ### Summary JSON
 - Location: `output/conversion_summary.json`
@@ -156,20 +157,20 @@ In `src/docling.py`, the `ollama_vlm_options()` function configures:
 - **Prompt**: `"Convert this page to docling."`
   - Can be customized for different extraction goals
 
-- **Response Format**: `ResponseFormat.MARKDOWN`
-  - Options: `MARKDOWN`, `DOCTAGS` (structured), or `HTML`
+- **Response Format**: `ResponseFormat.DOCTAGS`
+  - Options: `DOCTAGS` (structured, default), `MARKDOWN`, or `HTML`
 
 - **Timeout**: 90 seconds per page
   - Increase if processing large documents
 
 ### Customization Examples
 
-#### Change response format to structured tags:
+#### Change response format to markdown:
 ```python
 def ollama_vlm_options(model: str, prompt: str):
     options = ApiVlmOptions(
         ...
-        response_format=ResponseFormat.DOCTAGS,  # Structured format
+        response_format=ResponseFormat.MARKDOWN,  # Human-readable format
     )
     return options
 ```

@@ -1,1 +1,6 @@
 *.venv
+*/output/*
+./output/*
+/output
+.env
+__pycache__/

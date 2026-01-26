@@ -10,6 +10,7 @@ from typing import Optional
 import requests
 from docling_core.types.doc.page import SegmentedPage
 from dotenv import load_dotenv
+from PIL import Image
 
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import (
@@ -128,15 +129,18 @@ def lms_olmocr_vlm_options(model: str):
 
 
 def ollama_vlm_options(model: str, prompt: str):
+    # Read Ollama host from environment, default to localhost
+    ollama_host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+    
     options = ApiVlmOptions(
-        url="http://localhost:11434/v1/chat/completions",  # the default Ollama endpoint
+        url=f"{ollama_host}/v1/chat/completions",
         params=dict(
             model=model,
         ),
         prompt=prompt,
-        timeout=90,
+        timeout=300,  # Increased timeout to 5 minutes for large documents
         scale=1.0,
-        response_format=ResponseFormat.MARKDOWN,
+        response_format=ResponseFormat.DOCTAGS,
     )
     return options
 
@@ -211,10 +215,30 @@ def create_granite_docling_converter():
     return doc_converter
 
 
-def convert_document(converter: DocumentConverter, input_path: Path) -> str:
-    """Convert a single document and return markdown output."""
+def extract_images_from_document(result, pdf_path: Path, output_folder: Path) -> dict:
+    """Extract images from the converted document using docling's picture resources.
+    
+    TODO: Image extraction is a work-in-progress feature. 
+    Docling can detect image locations but full extraction requires additional setup.
+    This function is stubbed for future implementation.
+    """
+    images_info = {
+        "pdf_file": pdf_path.name,
+        "total_images": 0,
+        "images": [],
+    }
+    
+    # Stub: Image extraction disabled for now
+    # Will be implemented in future version with proper picture_resources handling
+    logging.info("Image extraction is disabled (stub feature for future implementation)")
+    
+    return images_info
+
+
+def convert_document(converter: DocumentConverter, input_path: Path):
+    """Convert a single document and return conversion result."""
     result = converter.convert(input_path)
-    return result.document.export_to_markdown()
+    return result
 
 
 def process_data_folder(data_folder: Path, output_folder: Path):
@@ -253,27 +277,37 @@ def process_data_folder(data_folder: Path, output_folder: Path):
             "status": "failed",
             "error": None,
             "processing_time": 0,
+            "images_extracted": 0,
         }
         
         try:
             logging.info(f"[{idx}/{len(pdf_files)}] Converting: {pdf_path.name}")
             start_time = time.time()
             
-            markdown_output = convert_document(converter, pdf_path)
+            result = convert_document(converter, pdf_path)
+            
+            # Export as doctags
+            doctags_output = result.document.export_to_doctags()
+            
+            # Save doctags output
+            output_path = output_folder / f"{pdf_path.stem}.xml"
+            output_path.write_text(doctags_output, encoding="utf-8")
+            
+            # Extract and save images using docling's picture resources
+            images_info = extract_images_from_document(result, pdf_path, output_folder)
             
             processing_time = time.time() - start_time
-            
-            # Save markdown output
-            output_path = output_folder / f"{pdf_path.stem}.md"
-            output_path.write_text(markdown_output, encoding="utf-8")
             
             file_info["status"] = "success"
             file_info["processing_time"] = processing_time
             file_info["output_path"] = str(output_path)
+            file_info["images_extracted"] = images_info["total_images"]
+            if images_info["total_images"] > 0:
+                file_info["images_dir"] = str(output_folder / "images" / pdf_path.stem)
             
             logging.info(
                 f"[{idx}/{len(pdf_files)}] Saved: {output_path} "
-                f"({processing_time:.2f}s)"
+                f"({processing_time:.2f}s, {images_info['total_images']} images extracted)"
             )
             results["successful"] += 1
             

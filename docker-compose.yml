@@ -1,0 +1,27 @@
+version: '3.8'
+
+services:
+  docling:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: docling-converter
+    environment:
+      # Point to external Ollama on Windows host
+      OLLAMA_HOST: http://host.docker.internal:11434
+      PYTHONUNBUFFERED: 1
+      LOG_LEVEL: INFO
+    volumes:
+      # Mount local data directory for input PDFs
+      - ./data:/data:ro
+      # Mount local output directory for results
+      - ./output:/output:rw
+    # Don't automatically restart - this is a batch job
+    restart: "no"
+    # Optional: network alias for service discovery
+    networks:
+      - docling_network
+
+networks:
+  docling_network:
+    driver: bridge
