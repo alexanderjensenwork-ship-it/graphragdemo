@@ -12,8 +12,8 @@ services:
       PYTHONUNBUFFERED: 1
       LOG_LEVEL: INFO
     volumes:
-      - ./data:/data:ro
-      - ./output:/output:rw
+      - ./data:/app/data:ro
+      - ./output:/app/output:rw
     depends_on:
       - ollama
     restart: "no"
