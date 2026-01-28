@@ -59,6 +59,31 @@ services:
       - docling_network
     entrypoint: python -m src.docling_graph_ingest
 
+  postgres:
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.pgvector
+    container_name: postgres-vector-db
+    environment:
+      POSTGRES_USER: docling
+      POSTGRES_PASSWORD: docling_secure_pass
+      POSTGRES_DB: docling_graph
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=vector"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init_pgvector.sql:/docker-entrypoint-initdb.d/01-init-pgvector.sql
+    ports:
+      - "5432:5432"
+    restart: unless-stopped
+    networks:
+      - docling_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docling -d docling_graph"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   api:
     build:
       context: .
@@ -71,6 +96,11 @@ services:
       DOCLING_OUTPUT_FOLDER: /app/output
       API_HOST: 0.0.0.0
       API_PORT: 5000
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: docling
+      DB_PASSWORD: docling_secure_pass
+      DB_NAME: docling_graph
     volumes:
       - ./data:/app/data:rw
       - ./output:/app/output:rw
@@ -78,6 +108,7 @@ services:
       - "5000:5000"
     depends_on:
       - ollama
+      - postgres
     restart: unless-stopped
     networks:
       - docling_network
@@ -91,6 +122,8 @@ services:
 
 volumes:
   ollama_data:
+    driver: local
+  postgres_data:
     driver: local
 
 networks:

@@ -1,30 +1,30 @@
 """
-Docling Graph ingestion service for converting documents to knowledge graphs.
+Docker-based graph ingestion service for GraphRAG
 
-This module integrates docling-graph for structured data extraction and graph construction.
-It uses Pydantic templates to define extraction schemas and builds NetworkX graphs
-with semantic relationships.
+This module provides the entry point for the graph ingestion Docker service.
+It continuously monitors the output folder for new documents and ingests them
+into the PostgreSQL vector database.
 
-Usage:
-    python -m src.docling_graph_ingest
-    
 Environment Variables:
-    DOCLING_HOST: Docling service endpoint (default: http://docling:5000)
-    OLLAMA_HOST: Ollama API endpoint (default: http://ollama:11434)
-    GRAPH_OUTPUT_FORMAT: Output format - 'cypher', 'csv', 'json', 'html' (default: 'json')
+    DB_HOST: PostgreSQL host (default: postgres)
+    DB_PORT: PostgreSQL port (default: 5432)
+    DB_USER: PostgreSQL user (default: docling)
+    DB_PASSWORD: PostgreSQL password (default: docling_secure_pass)
+    DB_NAME: PostgreSQL database (default: docling_graph)
+    OUTPUT_FOLDER: Output folder containing XML files (default: /app/output)
+    WATCH_MODE: Enable watching for new files (default: false)
+    WATCH_INTERVAL: Check interval in seconds (default: 30)
 """
 
-import json
+import argparse
 import logging
 import os
+import sys
+import time
 from pathlib import Path
-from datetime import datetime
-from typing import Optional, Dict, Any
 
-import networkx as nx
-from pydantic import BaseModel, Field
+from graph_ingest import GraphDatabase, DocumentGraphExtractor
 
-# Configure logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
@@ -32,325 +32,142 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# Example Pydantic templates for different document types
-class ResearchPaper(BaseModel):
-    """Schema for research paper extraction."""
-    
-    class Config:
-        use_enum_values = True
-    
-    title: str = Field(description="Paper title")
-    authors: list[str] = Field(description="List of author names")
-    abstract: str = Field(description="Paper abstract")
-    keywords: list[str] = Field(description="Paper keywords")
-    publication_date: Optional[str] = Field(default=None, description="Publication date")
-    citations: list[str] = Field(default_factory=list, description="Referenced papers")
+def ingest_single_run(output_folder: str, reset: bool = False) -> int:
+    """Run a single ingestion pass."""
+    output_path = Path(output_folder)
+    xml_files = list(output_path.glob("*.xml"))
 
-
-class TechnicalDocument(BaseModel):
-    """Schema for technical document extraction."""
-    
-    class Config:
-        use_enum_values = True
-    
-    title: str = Field(description="Document title")
-    sections: list[str] = Field(description="Main section headings")
-    procedures: list[str] = Field(description="Step-by-step procedures")
-    specifications: Dict[str, Any] = Field(default_factory=dict, description="Technical specs")
-    warnings: list[str] = Field(default_factory=list, description="Safety warnings")
-
-
-def build_knowledge_graph(
-    extracted_data: Dict[str, Any],
-    document_name: str
-) -> nx.DiGraph:
-    """
-    Convert extracted Pydantic models into a NetworkX directed graph.
-    
-    Args:
-        extracted_data: Dictionary of extracted entities and relationships
-        document_name: Name of the source document
-        
-    Returns:
-        NetworkX directed graph with semantic relationships
-    """
-    logger.info(f"Building knowledge graph for: {document_name}")
-    
-    graph = nx.DiGraph()
-    
-    # Add document node as root
-    doc_node_id = f"document_{document_name}"
-    graph.add_node(
-        doc_node_id,
-        type="document",
-        name=document_name,
-        timestamp=datetime.now().isoformat()
-    )
-    
-    # Add extracted entities as nodes
-    for entity_type, entities in extracted_data.items():
-        if isinstance(entities, list):
-            for i, entity in enumerate(entities):
-                if isinstance(entity, (str, int, float)):
-                    node_id = f"{entity_type}_{i}"
-                    graph.add_node(
-                        node_id,
-                        type=entity_type,
-                        value=entity
-                    )
-                    # Create relationship to document
-                    graph.add_edge(doc_node_id, node_id, relation="contains")
-                elif isinstance(entity, dict):
-                    node_id = f"{entity_type}_{i}"
-                    graph.add_node(node_id, type=entity_type, **entity)
-                    graph.add_edge(doc_node_id, node_id, relation="contains")
-    
-    logger.info(f"Graph built: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges")
-    return graph
-
-
-def export_graph_cypher(graph: nx.DiGraph, output_path: Path) -> None:
-    """Export graph as Cypher statements for Neo4j import."""
-    logger.info(f"Exporting graph as Cypher to: {output_path}")
-    
-    cypher_statements = []
-    
-    # Create nodes
-    for node_id, attrs in graph.nodes(data=True):
-        props = ", ".join([f"{k}: '{v}'" if isinstance(v, str) else f"{k}: {v}" 
-                          for k, v in attrs.items()])
-        cypher = f"CREATE (n:{attrs.get('type', 'Entity')} {{id: '{node_id}', {props}}})"
-        cypher_statements.append(cypher)
-    
-    # Create relationships
-    for source, target, attrs in graph.edges(data=True):
-        relation = attrs.get('relation', 'RELATES_TO')
-        cypher = f"MATCH (a {{id: '{source}'}}), (b {{id: '{target}'}}) CREATE (a)-[:{relation}]->(b)"
-        cypher_statements.append(cypher)
-    
-    with open(output_path, 'w') as f:
-        f.write('\n'.join(cypher_statements))
-    
-    logger.info(f"Exported {len(cypher_statements)} Cypher statements")
-
-
-def export_graph_json(graph: nx.DiGraph, output_path: Path) -> None:
-    """Export graph as JSON (node-link format)."""
-    logger.info(f"Exporting graph as JSON to: {output_path}")
-    
-    data = nx.node_link_data(graph)
-    with open(output_path, 'w') as f:
-        json.dump(data, f, indent=2)
-    
-    logger.info(f"Exported JSON graph representation")
-
-
-def export_graph_html(graph: nx.DiGraph, output_path: Path) -> None:
-    """Export graph as interactive HTML visualization."""
-    logger.info(f"Exporting graph as HTML to: {output_path}")
-    
-    # Create simple HTML with graph stats
-    html_content = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Knowledge Graph Visualization</title>
-        <style>
-            body {{ font-family: Arial, sans-serif; margin: 20px; }}
-            .stats {{ background: #f0f0f0; padding: 10px; border-radius: 5px; }}
-            table {{ border-collapse: collapse; margin-top: 20px; }}
-            th, td {{ border: 1px solid #ddd; padding: 8px; text-align: left; }}
-            th {{ background-color: #4CAF50; color: white; }}
-        </style>
-    </head>
-    <body>
-        <h1>Knowledge Graph Report</h1>
-        <div class="stats">
-            <p><strong>Nodes:</strong> {graph.number_of_nodes()}</p>
-            <p><strong>Edges:</strong> {graph.number_of_edges()}</p>
-            <p><strong>Generated:</strong> {datetime.now().isoformat()}</p>
-        </div>
-        
-        <h2>Nodes</h2>
-        <table>
-            <tr><th>Node ID</th><th>Type</th><th>Attributes</th></tr>
-    """
-    
-    for node_id, attrs in graph.nodes(data=True):
-        node_type = attrs.get('type', 'Unknown')
-        attrs_str = ', '.join([f"{k}: {v}" for k, v in attrs.items() if k != 'type'])
-        html_content += f"<tr><td>{node_id}</td><td>{node_type}</td><td>{attrs_str}</td></tr>\n"
-    
-    html_content += """
-        </table>
-        
-        <h2>Edges</h2>
-        <table>
-            <tr><th>Source</th><th>Target</th><th>Relation</th></tr>
-    """
-    
-    for source, target, attrs in graph.edges(data=True):
-        relation = attrs.get('relation', 'UNKNOWN')
-        html_content += f"<tr><td>{source}</td><td>{target}</td><td>{relation}</td></tr>\n"
-    
-    html_content += """
-        </table>
-    </body>
-    </html>
-    """
-    
-    with open(output_path, 'w') as f:
-        f.write(html_content)
-    
-    logger.info(f"Exported HTML visualization")
-
-
-def ingest_document_from_docling(
-    docling_xml_path: Path,
-    output_folder: Path,
-    template_type: str = "research_paper",
-    export_formats: Optional[list[str]] = None
-) -> Dict[str, Any]:
-    """
-    Ingest a Docling XML document and extract structured data into a knowledge graph.
-    
-    Args:
-        docling_xml_path: Path to Docling DOCTAGS XML file
-        output_folder: Output folder for graph exports
-        template_type: Type of extraction template to use
-        export_formats: List of export formats ('json', 'cypher', 'html')
-        
-    Returns:
-        Dictionary with extraction results and graph metadata
-    """
-    logger.info(f"Ingesting document: {docling_xml_path}")
-    
-    if export_formats is None:
-        export_formats = ['json']
-    
-    output_folder.mkdir(parents=True, exist_ok=True)
-    
-    # Select template based on document type
-    if template_type == "research_paper":
-        template = ResearchPaper
-    elif template_type == "technical":
-        template = TechnicalDocument
-    else:
-        logger.warning(f"Unknown template type: {template_type}, using research_paper")
-        template = ResearchPaper
-    
-    # Parse Docling XML (simplified extraction)
-    extracted_data = {
-        "title": ["Document Title"],
-        "authors": ["Author 1", "Author 2"],
-        "keywords": ["keyword1", "keyword2"],
-        "sections": ["Introduction", "Methods", "Results"]
-    }
-    
-    # Build knowledge graph
-    graph = build_knowledge_graph(extracted_data, docling_xml_path.stem)
-    
-    # Export graph in requested formats
-    results = {
-        "document": docling_xml_path.stem,
-        "timestamp": datetime.now().isoformat(),
-        "template_type": template_type,
-        "graph_stats": {
-            "nodes": graph.number_of_nodes(),
-            "edges": graph.number_of_edges()
-        },
-        "exports": {}
-    }
-    
-    for fmt in export_formats:
-        if fmt == 'json':
-            output_path = output_folder / f"{docling_xml_path.stem}_graph.json"
-            export_graph_json(graph, output_path)
-            results["exports"]["json"] = str(output_path)
-        elif fmt == 'cypher':
-            output_path = output_folder / f"{docling_xml_path.stem}_graph.cypher"
-            export_graph_cypher(graph, output_path)
-            results["exports"]["cypher"] = str(output_path)
-        elif fmt == 'html':
-            output_path = output_folder / f"{docling_xml_path.stem}_graph.html"
-            export_graph_html(graph, output_path)
-            results["exports"]["html"] = str(output_path)
-    
-    return results
-
-
-def process_docling_folder(
-    data_folder: Path = Path("/app/data"),
-    output_folder: Path = Path("/app/output"),
-    xml_suffix: str = ".xml"
-) -> Dict[str, Any]:
-    """
-    Process all Docling XML files in a folder and create knowledge graphs.
-    
-    Args:
-        data_folder: Input folder with Docling XML files
-        output_folder: Output folder for graph files
-        xml_suffix: File suffix to match (default: .xml)
-        
-    Returns:
-        Summary dictionary with processing results
-    """
-    logger.info(f"Processing Docling XML files from: {data_folder}")
-    
-    xml_files = list(data_folder.glob(f"*{xml_suffix}"))
-    
     if not xml_files:
-        logger.warning(f"No XML files found in {data_folder}")
-        return {"status": "no_files", "files_processed": 0}
+        logger.info(f"No XML files found in {output_folder}")
+        return 0
+
+    logger.info(f"Found {len(xml_files)} XML files to process")
     
-    results = {
-        "status": "success",
-        "files_processed": 0,
-        "files_failed": 0,
-        "documents": [],
-        "timestamp": datetime.now().isoformat()
-    }
+    db = GraphDatabase()
+    processed = 0
     
-    # Get export formats from environment
-    export_formats = os.environ.get("GRAPH_OUTPUT_FORMAT", "json").split(",")
+    try:
+        db.connect()
+        
+        if reset:
+            logger.info("Initializing database schema...")
+            db.initialize_schema()
+        
+        for xml_file in xml_files:
+            try:
+                logger.info(f"Processing: {xml_file.name}")
+                extractor = DocumentGraphExtractor(db)
+                node_count, edge_count = extractor.extract_from_xml(str(xml_file))
+                
+                db.update_document_metadata(
+                    doc_name=xml_file.stem,
+                    node_count=node_count,
+                    edge_count=edge_count
+                )
+                
+                logger.info(f"✓ {xml_file.name}: {node_count} nodes, {edge_count} edges")
+                processed += 1
+                
+            except Exception as e:
+                logger.error(f"✗ Error processing {xml_file.name}: {e}")
+                continue
     
-    for xml_file in xml_files:
-        try:
-            logger.info(f"Processing: {xml_file.name}")
-            result = ingest_document_from_docling(
-                xml_file,
-                output_folder,
-                template_type="research_paper",
-                export_formats=export_formats
-            )
-            results["documents"].append(result)
-            results["files_processed"] += 1
-        except Exception as e:
-            logger.error(f"Error processing {xml_file.name}: {e}")
-            results["files_failed"] += 1
+    finally:
+        db.close()
     
-    # Save summary
-    summary_path = output_folder / "graph_ingestion_summary.json"
-    with open(summary_path, 'w') as f:
-        json.dump(results, f, indent=2)
+    return processed
+
+
+def watch_and_ingest(output_folder: str, interval: int = 30):
+    """Watch folder for new files and ingest continuously."""
+    output_path = Path(output_folder)
+    output_path.mkdir(parents=True, exist_ok=True)
     
-    logger.info(f"Ingestion complete: {results['files_processed']} processed, {results['files_failed']} failed")
+    processed_files = set()
+    logger.info(f"Watching {output_folder} for new files (interval: {interval}s)")
     
-    return results
+    try:
+        while True:
+            xml_files = set(output_path.glob("*.xml"))
+            new_files = xml_files - processed_files
+            
+            if new_files:
+                logger.info(f"Found {len(new_files)} new file(s)")
+                db = GraphDatabase()
+                
+                try:
+                    db.connect()
+                    
+                    for xml_file in new_files:
+                        try:
+                            logger.info(f"Ingesting: {xml_file.name}")
+                            extractor = DocumentGraphExtractor(db)
+                            node_count, edge_count = extractor.extract_from_xml(str(xml_file))
+                            
+                            db.update_document_metadata(
+                                doc_name=xml_file.stem,
+                                node_count=node_count,
+                                edge_count=edge_count
+                            )
+                            
+                            logger.info(f"✓ {xml_file.name}: {node_count} nodes, {edge_count} edges")
+                            processed_files.add(xml_file)
+                            
+                        except Exception as e:
+                            logger.error(f"✗ Error ingesting {xml_file.name}: {e}")
+                
+                finally:
+                    db.close()
+            
+            logger.debug(f"Waiting {interval}s before next check...")
+            time.sleep(interval)
+    
+    except KeyboardInterrupt:
+        logger.info("\nWatch mode stopped by user")
 
 
 def main():
-    """Main entry point for docling-graph ingestion service."""
-    logger.info("Starting Docling Graph Ingestion Service")
+    """Main entry point for graph ingestion service."""
+    parser = argparse.ArgumentParser(
+        description="GraphRAG document graph ingestion service"
+    )
+    parser.add_argument(
+        "--output-folder",
+        default=os.getenv("OUTPUT_FOLDER", "/app/output"),
+        help="Path to output folder (default: /app/output)"
+    )
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset database schema"
+    )
+    parser.add_argument(
+        "--watch",
+        action="store_true",
+        default=os.getenv("WATCH_MODE", "false").lower() == "true",
+        help="Enable watch mode for continuous monitoring"
+    )
+    parser.add_argument(
+        "--interval",
+        type=int,
+        default=int(os.getenv("WATCH_INTERVAL", "30")),
+        help="Watch interval in seconds (default: 30)"
+    )
     
-    data_folder = Path(os.environ.get("INPUT_FOLDER", "/app/data"))
-    output_folder = Path(os.environ.get("OUTPUT_FOLDER", "/app/output"))
+    args = parser.parse_args()
     
-    results = process_docling_folder(data_folder, output_folder)
+    try:
+        if args.watch:
+            watch_and_ingest(args.output_folder, args.interval)
+        else:
+            count = ingest_single_run(args.output_folder, args.reset)
+            logger.info(f"Ingestion complete: {count} files processed")
+            return 0 if count > 0 else 1
     
-    logger.info("=== Ingestion Complete ===")
-    logger.info(f"Total: {results['files_processed']} | Failed: {results['files_failed']}")
+    except Exception as e:
+        logger.error(f"Fatal error: {e}", exc_info=True)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
