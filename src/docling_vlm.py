@@ -25,35 +25,35 @@ from docling.pipeline.vlm_pipeline import VlmPipeline
 #### Using LM Studio or VLLM (OpenAI-compatible APIs)
 
 
-def openai_compatible_vlm_options(
-    model: str,
-    prompt: str,
-    format: ResponseFormat,
-    hostname_and_port,
-    temperature: float = 0.7,
-    max_tokens: int = 4096,
-    api_key: str = "",
-    skip_special_tokens=False,
-):
-    headers = {}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+# def openai_compatible_vlm_options(
+#     model: str,
+#     prompt: str,
+#     format: ResponseFormat,
+#     hostname_and_port,
+#     temperature: float = 0.7,
+#     max_tokens: int = 4096,
+#     api_key: str = "",
+#     skip_special_tokens=False,
+# ):
+#     headers = {}
+#     if api_key:
+#         headers["Authorization"] = f"Bearer {api_key}"
 
-    options = ApiVlmOptions(
-        url=f"http://{hostname_and_port}/v1/chat/completions",  # LM studio defaults to port 1234, VLLM to 8000
-        params=dict(
-            model=model,
-            max_tokens=max_tokens,
-            skip_special_tokens=skip_special_tokens,  # needed for VLLM
-        ),
-        headers=headers,
-        prompt=prompt,
-        timeout=90,
-        scale=2.0,
-        temperature=temperature,
-        response_format=format,
-    )
-    return options
+#     options = ApiVlmOptions(
+#         url=f"http://{hostname_and_port}/v1/chat/completions",  # LM studio defaults to port 1234, VLLM to 8000
+#         params=dict(
+#             model=model,
+#             max_tokens=max_tokens,
+#             skip_special_tokens=skip_special_tokens,  # needed for VLLM
+#         ),
+#         headers=headers,
+#         prompt=prompt,
+#         timeout=90,
+#         scale=2.0,
+#         temperature=temperature,
+#         response_format=format,
+#     )
+#     return options
 
 
 #### Using LM Studio with OlmOcr model
@@ -129,8 +129,17 @@ def lms_olmocr_vlm_options(model: str):
 
 
 def ollama_vlm_options(model: str, prompt: str):
-    # Read Ollama host from environment, default to localhost
+    # Read Ollama host from environment
+    # Default: check if running in Docker container, else use localhost
+    # From host: http://localhost:11434 or http://host.docker.internal:11434
+    # From Docker container on same network: http://ollama:11434
     ollama_host = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+    
+    # Ensure proper URL format
+    if not ollama_host.startswith("http://") and not ollama_host.startswith("https://"):
+        ollama_host = f"http://{ollama_host}"
+    
+    logging.info(f"Using Ollama host: {ollama_host}")
     
     options = ApiVlmOptions(
         url=f"{ollama_host}/v1/chat/completions",
@@ -200,7 +209,7 @@ def create_granite_docling_converter():
     # Configure for Ollama with granite-docling model
     pipeline_options.vlm_options = ollama_vlm_options(
         model="ibm/granite-docling:latest",
-        prompt="Convert this page to docling.",
+        prompt="Convert this page to doctags.",
     )
 
     # Create the DocumentConverter with VLM pipeline

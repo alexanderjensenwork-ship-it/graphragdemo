@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Test script to verify image extraction from PDF."""
 from pathlib import Path
-from src.docling import create_granite_docling_converter
+from src.docling_test import create_granite_docling_converter
 
 converter = create_granite_docling_converter()
 pdf_path = Path('data/2203.01017v2.pdf')

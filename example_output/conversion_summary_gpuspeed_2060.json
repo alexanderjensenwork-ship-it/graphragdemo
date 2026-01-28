@@ -1,0 +1,18 @@
+{
+  "timestamp": "2026-01-27T19:00:28.086842",
+  "data_folder": "D:\\graphragdemo\\data",
+  "output_folder": "D:\\graphragdemo\\output",
+  "total_files": 1,
+  "successful": 1,
+  "failed": 0,
+  "files": [
+    {
+      "filename": "2203.01017v2.pdf",
+      "status": "success",
+      "error": null,
+      "processing_time": 129.01827669143677,
+      "images_extracted": 0,
+      "output_path": "D:\\graphragdemo\\output\\2203.01017v2.xml"
+    }
+  ]
+}

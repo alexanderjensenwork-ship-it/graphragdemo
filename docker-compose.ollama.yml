@@ -24,8 +24,7 @@ services:
     image: ollama/ollama:latest
     container_name: ollama-server
     environment:
-      # Optional: GPU support on Windows/WSL2
-      # CUDA_VISIBLE_DEVICES: 0
+      # GPU support on Windows/WSL2
       OLLAMA_HOST: 0.0.0.0:11434
     volumes:
       # Persist model cache between runs
@@ -36,6 +35,15 @@ services:
     restart: unless-stopped
     networks:
       - docling_network
+    # Enable GPU runtime
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     # Optional: health check
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
