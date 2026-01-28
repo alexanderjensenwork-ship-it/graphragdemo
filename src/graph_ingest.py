@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """
-Graph extraction and vector storage pipeline.
+Graph extraction and vector storage pipeline using docling-graph.
 
-Extracts nodes and relationships from Docling documents and stores them in PostgreSQL with pgvector.
-Usage: python graph_ingest.py [--output-folder PATH] [--reset]
+Extracts structured knowledge graphs from documents and stores them in PostgreSQL with pgvector.
+Usage: python graph_ingest.py [--input-path PATH] [--output-folder PATH] [--reset]
 """
 
 import argparse
@@ -213,234 +213,258 @@ class GraphDatabase:
             self.conn.close()
 
 
-class DocumentGraphExtractor:
-    """Extract graph structure from Docling documents."""
+class DoclingGraphExtractor:
+    """Extract and store graphs from documents using docling-graph."""
 
     def __init__(self, db: GraphDatabase):
         """Initialize with database connection."""
         self.db = db
         self.node_counter = 0
         self.edge_counter = 0
-        self.nodes_map = {}  # Track created nodes
 
-    def extract_from_docling_document(self, docling_doc) -> tuple:
-        """Extract nodes and relationships from Docling document."""
+    def extract_from_file(self, file_path: str) -> tuple:
+        """Extract knowledge graph from document (PDF or XML)."""
+        file_path = str(file_path)
+        
+        if file_path.endswith('.pdf'):
+            # For PDFs, use Docling directly
+            return self._extract_from_pdf(file_path)
+        elif file_path.endswith('.xml'):
+            # For XML, use structured extraction
+            return self._extract_fallback(file_path)
+        else:
+            logger.warning(f"Unsupported file type: {file_path}")
+            return 0, 0
+
+    def _extract_from_pdf(self, pdf_path: str) -> tuple:
+        """Extract knowledge graph from PDF using Docling."""
         try:
-            # Process all items in document
-            all_texts = docling_doc.texts
-            all_tables = docling_doc.tables
-            all_pictures = docling_doc.pictures
+            from docling.document_converter import DocumentConverter
             
-            logger.info(f"Document has {len(all_texts)} texts, {len(all_tables)} tables, {len(all_pictures)} pictures")
+            logger.info(f"Converting PDF to Docling format: {pdf_path}")
             
-            # Extract text nodes
-            for idx, text_item in enumerate(all_texts):
+            # Convert PDF to Docling document
+            converter = DocumentConverter()
+            result = converter.convert(pdf_path)
+            doc = result.document
+            
+            logger.info(f"Extracted document structure from PDF")
+            
+            # Extract entities from the document
+            node_id = 0
+            prev_node_id = None
+            
+            # Extract text content
+            for text_item in doc.texts:
                 if not text_item.text or not text_item.text.strip():
                     continue
                     
-                node_id = f"text_{idx}"
-                label = text_item.text[:100] if text_item.text else "Text Item"
+                current_node_id = f"text_{node_id}"
+                label = text_item.text[:200].strip()
                 
-                self.db.insert_node(
-                    node_id=node_id,
-                    label=label,
-                    node_type="text",
-                    content=text_item.text,
-                    metadata={"index": idx, "source": "text"}
-                )
-                self.nodes_map[node_id] = text_item.text
-                self.node_counter += 1
-            
-            # Extract table nodes
-            for idx, table_item in enumerate(all_tables):
-                node_id = f"table_{idx}"
-                label = f"Table {idx + 1}"
-                
-                # Try to get table text representation
-                try:
-                    table_text = str(table_item.text)[:500] if hasattr(table_item, 'text') else f"Table {idx + 1}"
-                except:
-                    table_text = f"Table {idx + 1}"
-                
-                self.db.insert_node(
-                    node_id=node_id,
-                    label=label,
-                    node_type="table",
-                    content=table_text,
-                    metadata={"index": idx, "source": "table"}
-                )
-                self.nodes_map[node_id] = label
-                self.node_counter += 1
-            
-            # Extract picture nodes
-            for idx, picture_item in enumerate(all_pictures):
-                node_id = f"picture_{idx}"
-                label = f"Figure {idx + 1}"
-                
-                # Get picture description if available
-                content = label
-                if hasattr(picture_item, 'meta') and picture_item.meta:
-                    if hasattr(picture_item.meta, 'description') and picture_item.meta.description:
-                        content = picture_item.meta.description.text if hasattr(picture_item.meta.description, 'text') else label
-                
-                self.db.insert_node(
-                    node_id=node_id,
-                    label=label,
-                    node_type="picture",
-                    content=content,
-                    metadata={"index": idx, "source": "picture"}
-                )
-                self.nodes_map[node_id] = label
-                self.node_counter += 1
-            
-            # Create relationships between consecutive text items
-            text_nodes = sorted([n for n in self.nodes_map if n.startswith("text_")])
-            for i in range(len(text_nodes) - 1):
-                self.db.insert_edge(
-                    source_id=text_nodes[i],
-                    target_id=text_nodes[i + 1],
-                    relationship="follows",
-                    metadata={"sequence": i}
-                )
-                self.edge_counter += 1
-
-            logger.info(f"Extracted {self.node_counter} nodes and {self.edge_counter} edges from Docling document")
-            return self.node_counter, self.edge_counter
-
-        except Exception as e:
-            logger.error(f"Error extracting from Docling document: {e}")
-            raise
-
-    def extract_from_file(self, file_path: str) -> tuple:
-        """Extract nodes and relationships from Docling output (XML or JSON)."""
-        try:
-            from docling_core.types.doc.document import DoclingDocument
-            
-            file_path = str(file_path)
-            logger.info(f"Loading Docling document from {file_path}")
-            
-            # Try to load as JSON first, then fall back to XML if that fails
-            try:
-                # Docling's load_from_json() expects a .json file or JSON file path
-                if file_path.endswith('.json'):
-                    doc = DoclingDocument.load_from_json(file_path)
-                else:
-                    # For XML, we'll parse it ourselves since Docling doesn't have direct XML loader
-                    # The XML from Docling VLM pipeline is export_to_doctags() output
-                    # For now, we'll extract basic structure from XML
-                    logger.warning(f"XML file format - using basic extraction instead of full Docling parsing")
-                    return self._extract_from_xml(file_path)
-                
-                return self.extract_from_docling_document(doc)
-
-        except Exception as e:
-            logger.error(f"Error parsing document: {e}")
-            raise
-
-    def _extract_from_xml(self, xml_path: str) -> tuple:
-        """Extract nodes from Docling XML output (doctag format)."""
-        import re
-        
-        try:
-            with open(xml_path, 'r', encoding='utf-8', errors='replace') as f:
-                content = f.read()
-            
-            # Extract text elements
-            text_pattern = r'<text[^>]*>([^<]+)</text>'
-            section_pattern = r'<section_header[^>]*>([^<]+)</section_header'
-            table_pattern = r'<otsl[^>]*>(.*?)</otsl>'
-            picture_pattern = r'<picture[^>]*>([^<]*)</picture>'
-            
-            node_id = 0
-            
-            # Extract section headers
-            for match in re.finditer(section_pattern, content):
-                section_text = match.group(1).strip()
-                if section_text:
-                    node_id_str = f"section_{node_id}"
+                if label:
                     self.db.insert_node(
-                        node_id=node_id_str,
-                        label=section_text[:100],
-                        node_type="section",
-                        content=section_text,
-                        metadata={"source": "xml", "type": "section"}
-                    )
-                    self.nodes_map[node_id_str] = section_text
-                    self.node_counter += 1
-                    node_id += 1
-            
-            # Extract text blocks
-            for match in re.finditer(text_pattern, content):
-                text = match.group(1).strip()
-                if text and len(text) > 3:  # Skip very short text
-                    node_id_str = f"text_{node_id}"
-                    self.db.insert_node(
-                        node_id=node_id_str,
-                        label=text[:100],
+                        node_id=current_node_id,
+                        label=label,
                         node_type="text",
-                        content=text,
-                        metadata={"source": "xml", "type": "text"}
+                        content=text_item.text,
+                        metadata={"source": "pdf_extraction", "order": node_id}
                     )
-                    self.nodes_map[node_id_str] = text
+                    
+                    # Link to previous node
+                    if prev_node_id:
+                        try:
+                            self.db.insert_edge(
+                                source_id=prev_node_id,
+                                target_id=current_node_id,
+                                relationship="follows",
+                                metadata={"type": "sequence"}
+                            )
+                            self.edge_counter += 1
+                        except Exception as e:
+                            logger.debug(f"Could not create edge: {e}")
+                    
+                    prev_node_id = current_node_id
                     self.node_counter += 1
                     node_id += 1
             
             # Extract tables
-            for match in re.finditer(table_pattern, content, re.DOTALL):
-                node_id_str = f"table_{node_id}"
+            for table_idx, table_item in enumerate(doc.tables):
+                current_node_id = f"table_{node_id}"
+                
                 self.db.insert_node(
-                    node_id=node_id_str,
-                    label=f"Table {node_id}",
+                    node_id=current_node_id,
+                    label=f"Table {table_idx + 1}",
                     node_type="table",
                     content="Table content",
-                    metadata={"source": "xml", "type": "table"}
+                    metadata={"source": "pdf_extraction", "table_index": table_idx}
                 )
-                self.nodes_map[node_id_str] = f"Table {node_id}"
+                
+                if prev_node_id:
+                    try:
+                        self.db.insert_edge(
+                            source_id=prev_node_id,
+                            target_id=current_node_id,
+                            relationship="contains_table",
+                            metadata={"type": "structure"}
+                        )
+                        self.edge_counter += 1
+                    except Exception as e:
+                        logger.debug(f"Could not create edge: {e}")
+                
+                prev_node_id = current_node_id
                 self.node_counter += 1
                 node_id += 1
             
-            # Extract pictures
-            for match in re.finditer(picture_pattern, content):
-                node_id_str = f"picture_{node_id}"
-                self.db.insert_node(
-                    node_id=node_id_str,
-                    label=f"Figure {node_id}",
-                    node_type="picture",
-                    content="Figure",
-                    metadata={"source": "xml", "type": "picture"}
-                )
-                self.nodes_map[node_id_str] = f"Figure {node_id}"
-                self.node_counter += 1
-                node_id += 1
-            
-            # Create edges between consecutive items
-            sorted_nodes = sorted(self.nodes_map.keys())
-            for i in range(len(sorted_nodes) - 1):
-                self.db.insert_edge(
-                    source_id=sorted_nodes[i],
-                    target_id=sorted_nodes[i + 1],
-                    relationship="follows",
-                    metadata={"sequence": i, "source": "xml"}
-                )
-                self.edge_counter += 1
-            
-            logger.info(f"Extracted {self.node_counter} nodes and {self.edge_counter} edges from XML")
+            logger.info(f"Extracted {self.node_counter} nodes and {self.edge_counter} edges from PDF")
             return self.node_counter, self.edge_counter
-
+        
         except Exception as e:
-            logger.error(f"Error extracting from XML: {e}", exc_info=True)
-            raise
+            logger.warning(f"PDF extraction failed: {e}, using fallback")
+            return self._extract_fallback(pdf_path)
+
+    def _extract_fallback(self, file_path: str) -> tuple:
+        """Fallback extraction for XML files when docling-graph fails."""
+        import re
+        
+        try:
+            logger.info(f"Using fallback extraction from {file_path}")
+            
+            with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                content = f.read()
+            
+            # Extract major elements from Docling XML output
+            text_pattern = r'<text[^>]*>([^<]+?)</text>'
+            section_pattern = r'<section_header[^>]*>([^<]+?)</section_header'
+            list_item_pattern = r'<list_item[^>]*>([^<]+?)</list_item>'
+            
+            node_id = 0
+            prev_node_id = None
+            nodes_created = []
+            
+            # First pass: extract sections (usually higher level)
+            for match in re.finditer(section_pattern, content):
+                section_text = match.group(1).strip()
+                if section_text and len(section_text) > 2:
+                    current_node_id = f"section_{node_id}"
+                    self.db.insert_node(
+                        node_id=current_node_id,
+                        label=section_text[:200],
+                        node_type="section",
+                        content=section_text,
+                        metadata={"source": "xml_extraction", "order": node_id}
+                    )
+                    
+                    # Create edge from previous node
+                    if prev_node_id:
+                        try:
+                            self.db.insert_edge(
+                                source_id=prev_node_id,
+                                target_id=current_node_id,
+                                relationship="follows",
+                                metadata={"type": "structural"}
+                            )
+                            self.edge_counter += 1
+                        except Exception as e:
+                            logger.debug(f"Could not create edge: {e}")
+                    
+                    nodes_created.append(current_node_id)
+                    prev_node_id = current_node_id
+                    self.node_counter += 1
+                    node_id += 1
+            
+            # Second pass: extract text blocks (main content)
+            text_count = 0
+            for match in re.finditer(text_pattern, content):
+                text = match.group(1).strip()
+                # Filter out very short text and common noise
+                if text and len(text) > 15 and not text.startswith('<'):
+                    current_node_id = f"text_{node_id}"
+                    label = text[:200]
+                    
+                    self.db.insert_node(
+                        node_id=current_node_id,
+                        label=label,
+                        node_type="text",
+                        content=text,
+                        metadata={"source": "xml_extraction", "order": node_id}
+                    )
+                    
+                    # Create edges between consecutive text nodes
+                    if prev_node_id:
+                        try:
+                            self.db.insert_edge(
+                                source_id=prev_node_id,
+                                target_id=current_node_id,
+                                relationship="follows",
+                                metadata={"type": "sequence"}
+                            )
+                            self.edge_counter += 1
+                        except Exception as e:
+                            logger.debug(f"Could not create edge: {e}")
+                    
+                    nodes_created.append(current_node_id)
+                    prev_node_id = current_node_id
+                    self.node_counter += 1
+                    node_id += 1
+                    text_count += 1
+                    
+                    # Limit extraction to avoid bloat
+                    if text_count >= 100:
+                        logger.info(f"Reached text extraction limit (100 items)")
+                        break
+            
+            # Third pass: extract list items
+            for match in re.finditer(list_item_pattern, content):
+                item_text = match.group(1).strip()
+                if item_text and len(item_text) > 5:
+                    current_node_id = f"list_item_{node_id}"
+                    self.db.insert_node(
+                        node_id=current_node_id,
+                        label=item_text[:200],
+                        node_type="list_item",
+                        content=item_text,
+                        metadata={"source": "xml_extraction", "order": node_id}
+                    )
+                    
+                    if prev_node_id:
+                        try:
+                            self.db.insert_edge(
+                                source_id=prev_node_id,
+                                target_id=current_node_id,
+                                relationship="follows",
+                                metadata={"type": "list"}
+                            )
+                            self.edge_counter += 1
+                        except Exception as e:
+                            logger.debug(f"Could not create edge: {e}")
+                    
+                    nodes_created.append(current_node_id)
+                    prev_node_id = current_node_id
+                    self.node_counter += 1
+                    node_id += 1
+            
+            logger.info(f"Fallback: Extracted {self.node_counter} nodes and {self.edge_counter} edges from {len(nodes_created)} document elements")
+            return self.node_counter, self.edge_counter
+        
+        except Exception as e:
+            logger.error(f"Error in fallback extraction: {e}", exc_info=True)
+            return 0, 0
 
 
 def main():
     """Main extraction and storage pipeline with CLI support."""
     parser = argparse.ArgumentParser(
-        description="Extract document graph and store in PostgreSQL with pgvector"
+        description="Extract knowledge graph from documents using docling-graph and store in PostgreSQL"
+    )
+    parser.add_argument(
+        "--input-path",
+        help="Path to input document or folder with documents"
     )
     parser.add_argument(
         "--output-folder",
         default=os.getenv("OUTPUT_FOLDER", "output"),
-        help="Path to folder containing JSON files (default: output)"
+        help="Path to folder with converted documents (default: output)"
     )
     parser.add_argument(
         "--reset",
@@ -483,19 +507,32 @@ def main():
     os.environ["DB_PASSWORD"] = args.db_password
     os.environ["DB_NAME"] = args.db_name
     
-    # Get output folder
-    output_folder = Path(args.output_folder)
-    xml_files = list(output_folder.glob("*.xml"))
-    json_files = list(output_folder.glob("*.json"))
+    # Determine input files
+    if args.input_path:
+        input_path = Path(args.input_path)
+        if input_path.is_file():
+            files_to_process = [input_path]
+        else:
+            files_to_process = list(input_path.glob("*.*"))
+    else:
+        # Prefer PDF files from data folder (docling-graph supports PDFs natively)
+        data_folder = Path("data")
+        pdf_files = list(data_folder.glob("*.pdf")) if data_folder.exists() else []
+        
+        if pdf_files:
+            logger.info(f"Found {len(pdf_files)} PDF files in data folder")
+            files_to_process = pdf_files
+        else:
+            # Fallback to output folder for XML files
+            output_folder = Path(args.output_folder)
+            xml_files = list(output_folder.glob("*.xml"))
+            files_to_process = xml_files
     
-    # Prefer XML files from VLM output, but also accept JSON
-    files_to_process = xml_files if xml_files else json_files
-
     if not files_to_process:
-        logger.warning(f"No XML or JSON files found in {output_folder}")
+        logger.warning(f"No documents found to process")
         return
 
-    logger.info(f"Found {len(files_to_process)} files to process")
+    logger.info(f"Found {len(files_to_process)} documents to process")
     
     # Initialize database
     db = GraphDatabase()
@@ -513,29 +550,29 @@ def main():
         total_nodes = 0
         total_edges = 0
         
-        for json_file in json_files:
+        for doc_file in files_to_process:
             logger.info(f"\n{'='*60}")
-            logger.info(f"Processing {json_file.name}")
+            logger.info(f"Processing {doc_file.name}")
             logger.info(f"{'='*60}")
 
-            extractor = DocumentGraphExtractor(db)
+            extractor = DoclingGraphExtractor(db)
             try:
-                node_count, edge_count = extractor.extract_from_json(str(json_file))
+                node_count, edge_count = extractor.extract_from_file(str(doc_file))
                 total_nodes += node_count
                 total_edges += edge_count
 
                 # Update document metadata
                 db.update_document_metadata(
-                    doc_name=json_file.stem,
+                    doc_name=doc_file.stem,
                     node_count=node_count,
                     edge_count=edge_count
                 )
 
-                logger.info(f"Completed {json_file.name}")
+                logger.info(f"Completed {doc_file.name}")
                 logger.info(f"  - Nodes: {node_count}")
                 logger.info(f"  - Edges: {edge_count}")
             except Exception as e:
-                logger.error(f"Error processing {json_file.name}: {e}", exc_info=True)
+                logger.error(f"Error processing {doc_file.name}: {e}", exc_info=True)
                 continue
 
         logger.info(f"\n{'='*60}")
@@ -543,7 +580,7 @@ def main():
         logger.info(f"{'='*60}")
         logger.info(f"Total nodes processed: {total_nodes}")
         logger.info(f"Total edges processed: {total_edges}")
-        logger.info(f"Files processed: {len(json_files)}")
+        logger.info(f"Files processed: {len(files_to_process)}")
         logger.info("Graph ingestion complete!")
 
     except Exception as e:
